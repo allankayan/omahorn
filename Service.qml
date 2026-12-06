@@ -82,8 +82,10 @@ Item {
     return { app: l.app, binary: l.binary || "", label: Library.appLabel(l.app, l.binary) }
   })
 
+  // [{ key, id, name, startedAt, duration, preview, paused, position }], oldest first.
   property var playing: []
   readonly property bool isPlaying: playing.length > 0
+  readonly property bool isPaused: isPlaying && playing.every(function(p) { return p.paused })
   property var voices: ({})
   property int voiceSerial: 0
 
@@ -551,15 +553,15 @@ Item {
   }
 
   // Sent on stdin: process arguments are readable by every local user.
-  function playPart(file, target, amplitude, role, sound) {
+  function playPart(file, target, amplitude, role, sound, offset) {
     return {
       role: role,
       command: [pluginDir + "/bin/omahorn-play"],
-      input: JSON.stringify({ file: file, target: target, volume: amplitude.toFixed(4), props: streamProps(role, sound) })
+      input: JSON.stringify({ file: file, target: target, volume: amplitude.toFixed(4), props: streamProps(role, sound), offset: offset.toFixed(3) })
     }
   }
 
-  // options: { preview: bool } — a preview plays only for you.
+  // options: { preview: bool, offset: seconds }; a preview plays only for you.
   function play(id, options) {
     var sound = soundById(id)
     if (!sound) {
@@ -568,6 +570,7 @@ Item {
     }
     var opts = options || {}
     var preview = opts.preview === true
+    var offset = Math.max(0, Number(opts.offset) || 0)
 
     var file = sound.path
     var decodedTarget = ""
@@ -605,10 +608,10 @@ Item {
       parts.push({
         role: "mic",
         command: [pluginDir + "/bin/omahorn-inject", "play"],
-        input: JSON.stringify({ file: file, volume: micAmplitude.toFixed(4), name: sound.name, exclude: config.exclude })
+        input: JSON.stringify({ file: file, volume: micAmplitude.toFixed(4), name: sound.name, exclude: config.exclude, offset: offset.toFixed(3) })
       })
-    } else if (toMic) parts.push(playPart(file, captureName, micAmplitude, "mic", sound))
-    if (toMonitor) parts.push(playPart(file, "", Library.amplitude(config.monitorVolume * gain / 100), "monitor", sound))
+    } else if (toMic) parts.push(playPart(file, captureName, micAmplitude, "mic", sound, offset))
+    if (toMonitor) parts.push(playPart(file, "", Library.amplitude(config.monitorVolume * gain / 100), "monitor", sound, offset))
     if (parts.length === 0) return false
 
     voiceSerial++
@@ -617,16 +620,18 @@ Item {
       key: voiceKey,
       soundId: sound.id,
       name: sound.name,
-      startedAt: Date.now(),
+      // Backdated by the offset, so elapsed time is the position.
+      startedAt: Date.now() - offset * 1000,
       duration: sound.duration,
       preview: preview,
+      state: "playing", // "playing" | "paused" | "stopping"
+      position: 0,
       decodedTarget: decodedTarget,
       missingFile: false,
       retried: opts.retried === true,
       options: opts,
       procs: [],
-      failure: "",
-      stopped: false
+      failure: ""
     }
     for (var p = 0; p < parts.length; p++) {
       var proc = processComponent.createObject(root, { voiceKey: voiceKey, role: parts[p].role })
@@ -654,9 +659,52 @@ Item {
   function stopVoice(key) {
     var voice = voices[key]
     if (!voice) return
-    voice.stopped = true
+    if (voice.state === "paused" || voice.procs.length === 0) {
+      dropVoice(key)
+      return
+    }
+    voice.state = "stopping"
+    signalProcs(voice)
+    syncPlaying()
+  }
+
+  function signalProcs(voice) {
     for (var i = 0; i < voice.procs.length; i++) {
       if (voice.procs[i].running) voice.procs[i].signal(15)
+    }
+  }
+
+  function dropVoice(key) {
+    var next = {}
+    for (var k in voices) if (k !== key) next[k] = voices[k]
+    voices = next
+    syncPlaying()
+  }
+
+  // A paused voice stays in `voices` with no players; resuming starts new ones at `position`.
+  function pauseVoice(key) {
+    var voice = voices[key]
+    if (!voice || voice.state !== "playing") return
+    // shortcut: counts from play(), so each resume skips the player's start-up time; read the stream position if that gets audible.
+    voice.position = Math.max(0, (Date.now() - voice.startedAt) / 1000)
+    voice.state = "paused"
+    signalProcs(voice)
+    syncPlaying()
+  }
+
+  function resumeVoice(key) {
+    var voice = voices[key]
+    if (!voice || voice.state !== "paused") return
+    if (!play(voice.soundId, { preview: voice.preview, offset: voice.position })) dropVoice(key)
+  }
+
+  // An empty key means every voice: pause what plays, or resume once all are paused.
+  function togglePause(key) {
+    var keys = key ? [key] : Object.keys(voices)
+    var anyPlaying = keys.some(function(k) { return voices[k] && voices[k].state === "playing" })
+    for (var i = 0; i < keys.length; i++) {
+      if (anyPlaying) pauseVoice(keys[i])
+      else resumeVoice(keys[i])
     }
   }
 
@@ -677,14 +725,15 @@ Item {
     var list = []
     for (var key in voices) {
       var v = voices[key]
-      list.push({ key: v.key, id: v.soundId, name: v.name, startedAt: v.startedAt, duration: v.duration, preview: v.preview })
+      if (v.state === "stopping") continue
+      list.push({ key: v.key, id: v.soundId, name: v.name, startedAt: v.startedAt, duration: v.duration, preview: v.preview, paused: v.state === "paused", position: v.position })
     }
     playing = list
   }
 
   function processExited(proc, exitCode, errorText) {
     var voice = voices[proc.voiceKey]
-    if (voice && proc.role === "mic" && injecting && !voice.stopped && (exitCode === 3 || exitCode === 4)) {
+    if (voice && proc.role === "mic" && injecting && voice.state === "playing" && (exitCode === 3 || exitCode === 4)) {
       // Nobody to play into is news, not an error: say so once, and let a
       // copy you are hearing carry on.
       var heard = voice.procs.length > 1
@@ -696,24 +745,21 @@ Item {
     }
     if (voice) {
       voice.procs = voice.procs.filter(function(p) { return p !== proc })
-      if (exitCode !== 0 && !voice.stopped) {
+      if (exitCode !== 0 && voice.state === "playing") {
         var detail = String(errorText || "").trim().split("\n").filter(function(l) { return l.trim() })
         var reason = detail.length ? detail[detail.length - 1] : "exit " + exitCode
         if (proc.role === "mic" && /target not found/i.test(reason)) reason = "Omahorn Microphone disappeared"
         voice.failure = reason
         voice.missingFile = voice.missingFile || /No such file or directory/i.test(String(errorText || ""))
       }
-      if (voice.procs.length === 0) {
-        var next = {}
-        for (var key in voices) if (key !== voice.key) next[key] = voices[key]
-        voices = next
-        syncPlaying()
-        if (voice.failure && voice.missingFile && voice.decodedTarget && !voice.retried && !voice.stopped) {
+      if (voice.procs.length === 0 && voice.state !== "paused") {
+        dropVoice(voice.key)
+        if (voice.failure && voice.missingFile && voice.decodedTarget && !voice.retried && voice.state === "playing") {
           // The converted copy went missing (a cleared cache): convert again.
           var nextDecoded = {}
           for (var target in decoded) if (target !== voice.decodedTarget) nextDecoded[target] = decoded[target]
           decoded = nextDecoded
-          var retryOptions = { preview: voice.preview, retried: true }
+          var retryOptions = Object.assign({}, voice.options, { retried: true })
           Qt.callLater(function() { root.play(voice.soundId, retryOptions) })
         } else if (voice.failure) {
           report("Could not play " + voice.name + ": " + voice.failure, "error", "Could not play a sound; open the soundboard for details")
@@ -986,6 +1032,7 @@ Item {
     var list = []
     if (cfg.hotkeys.toggle) list.push({ name: "toggle", keys: cfg.hotkeys.toggle.keys, label: cfg.hotkeys.toggle.label, action: "toggle", description: bindPrefix + "open soundboard" })
     if (cfg.hotkeys.stop) list.push({ name: "stop", keys: cfg.hotkeys.stop.keys, label: cfg.hotkeys.stop.label, action: "stop", description: bindPrefix + "stop all sounds" })
+    if (cfg.hotkeys.pause) list.push({ name: "pause", keys: cfg.hotkeys.pause.keys, label: cfg.hotkeys.pause.label, action: "pause", description: bindPrefix + "pause or resume sounds" })
     for (var path in cfg.sounds) {
       var hk = cfg.sounds[path].hotkey
       if (!hk) continue
@@ -999,6 +1046,7 @@ Item {
     if (!entry) return
     if (entry.action === "toggle") toggleBoard()
     else if (entry.action === "stop") stopAll()
+    else if (entry.action === "pause") togglePause("")
     else if (entry.action === "play") {
       var s = soundForPath(entry.path)
       if (s) play(s.id, {})
@@ -1177,7 +1225,7 @@ Item {
       if (!ownerMatches) {
         return {
           kind: "omahorn",
-          description: used.kind === "sound" ? soundLabel(used.path) : (used.name === "toggle" ? "Open soundboard" : "Stop all sounds"),
+          description: used.kind === "sound" ? soundLabel(used.path) : Config.ACTION_LABELS[used.name],
           used: used
         }
       }
@@ -1187,7 +1235,7 @@ Item {
     return null
   }
 
-  // owner: { action: "toggle" | "stop" } or { path }. hotkey null clears it.
+  // owner: { action: "toggle" | "stop" | "pause" } or { path }. hotkey null clears it.
   // A key taken by another Omahorn hotkey moves here; Hyprland binds are
   // never overridden (the board refuses those before calling this).
   function assignHotkey(owner, hotkey) {
@@ -1241,6 +1289,7 @@ Item {
       ready: ready,
       sounds: sounds.length,
       playing: playing.map(function(p) { return p.name }),
+      paused: isPaused,
       routing: config.routing,
       listeners: listeners.map(function(l) { return l.label }),
       mic: { present: audio.present, default: audio.isDefault, passthrough: audio.mic, error: audio.error },
@@ -1258,6 +1307,7 @@ Item {
     function open(): void { root.openBoard() }
     function close(): void { root.closeBoard() }
     function stop(): void { root.stopAll() }
+    function pause(): void { root.togglePause("") }
     function rescan(): void { root.rescan() }
     function status(): string { return root.statusJson() }
 

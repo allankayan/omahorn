@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, lstatSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const hasFfprobe = spawnSync("sh", ["-c", "command -v ffprobe && command -v ffmpeg"]).status === 0
+const hasPwPlay = spawnSync("sh", ["-c", "command -v pw-play"]).status === 0
 
 // A mono 16-bit WAV: `seconds` of a tone whose loudness follows `shape(t)`.
 function wav(path, seconds, shape = () => 0.5, rate = 8000) {
@@ -177,6 +178,40 @@ test("play: pw-play gets the sound on stdin and its name in the environment", ()
   assert.ok(!line.includes(file))
 })
 
+test("play: an offset starts partway in the sound's own channels, decoded by ffmpeg from stdin", { skip: !hasFfprobe && "ffmpeg not installed" }, () => {
+  const { dir, lib } = fixture()
+  const file = join(lib, "Memes", "bruh.wav")
+  const spy = argvSpy(dir, { real: ["ffmpeg"] })
+  const stream = join(dir, "stream.wav")
+  writeFileSync(join(dir, "spy-bin", "pw-play"), `#!/bin/bash\nprintf '%s\\n' "pw-play $*" >>'${join(dir, "argv.log")}'\ncat >'${stream}'\n`, { mode: 0o755 })
+  execFileSync(join(root, "bin/omahorn-play"), [], { env: spy.env, input: JSON.stringify({ file, volume: "1.0000", offset: "0.250" }) })
+  assert.match(spy.log(), /^pw-play --volume 1\.0000 -$/m)
+  assert.match(spy.log(), /ffmpeg .*-ss 0\.250 -i file:\/dev\/stdin/)
+  assert.ok(!spy.log().includes(file), spy.log())
+  // Mono stays mono, so the level does not change; the last 0.25 s of 0.5.
+  const probe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=channels,sample_rate:format=duration", "-of", "json", stream], { encoding: "utf8" }))
+  assert.equal(probe.streams[0].channels, 1)
+  assert.equal(probe.streams[0].sample_rate, "8000")
+  assert.ok(Math.abs(Number(probe.format.duration) - 0.25) < 0.01, probe.format.duration)
+})
+
+test("play: an offset into a file ffmpeg cannot decode fails", { skip: !(hasFfprobe && hasPwPlay) && "ffmpeg or pw-play not installed" }, () => {
+  const { dir, lib } = fixture()
+  const file = join(lib, "notes.txt")
+  const result = spawnSync(join(root, "bin/omahorn-play"), [], { input: JSON.stringify({ file, offset: "0.250", target: "0" }), encoding: "utf8" })
+  assert.notEqual(result.status, 0, result.stderr)
+})
+
+test("play: refuses an offset that is not plain seconds", () => {
+  const { dir, lib } = fixture()
+  const spy = argvSpy(dir, { fake: ["pw-play"] })
+  for (const offset of ["-1", "1e3", "--help", "1;rm"]) {
+    const result = spawnSync(join(root, "bin/omahorn-play"), [], { env: spy.env, input: JSON.stringify({ file: join(lib, "Memes", "bruh.wav"), offset }), encoding: "utf8" })
+    assert.equal(result.status, 2, offset)
+  }
+  assert.equal(spy.log(), "")
+})
+
 test("play: a missing sound fails before pw-play starts", () => {
   const { dir } = fixture()
   const spy = argvSpy(dir, { fake: ["pw-play"] })
@@ -184,6 +219,75 @@ test("play: a missing sound fails before pw-play starts", () => {
   assert.equal(result.status, 1)
   assert.match(result.stderr, /No such file or directory/)
   assert.equal(spy.log(), "")
+})
+
+// A PipeWire graph with Zen recording the microphone through one mono port,
+// and a fake pw-play that holds the stream open for `seconds`.
+function fakeGraph(dir, { recording = true, seconds = 0.8 } = {}) {
+  const spy = argvSpy(dir, { real: ["ffmpeg", "jq"] })
+  const bin = join(dir, "spy-bin")
+  const log = join(dir, "argv.log")
+  const nodeFile = join(dir, "node")
+  const graph = recording ? [
+    { id: 50, type: "PipeWire:Interface:Node", info: { props: { "media.class": "Audio/Source", "node.name": "mic" } } },
+    { id: 60, type: "PipeWire:Interface:Node", info: { props: { "media.class": "Stream/Input/Audio", "application.name": "Zen", "application.process.binary": "zen-bin" } } },
+    { id: 61, type: "PipeWire:Interface:Port", info: { direction: "input", props: { "node.id": 60, "audio.channel": "MONO" } } },
+    { id: 70, type: "PipeWire:Interface:Link", info: { "output-node-id": 50, "input-node-id": 60 } }
+  ] : []
+  writeFileSync(join(bin, "pw-dump"), `#!/bin/bash\ncat <<'EOF'\n${JSON.stringify(graph)}\nEOF\n`, { mode: 0o755 })
+  writeFileSync(join(bin, "pw-play"), `#!/bin/bash
+printf '%s stdin=%s props=%s\\n' "pw-play $*" "$(wc -c)" "$PIPEWIRE_PROPS" >>'${log}'
+sed -n 's/.*node.name = "\\([^"]*\\)".*/\\1/p' <<<"$PIPEWIRE_PROPS" >'${nodeFile}'
+exec sleep ${seconds}
+`, { mode: 0o755 })
+  writeFileSync(join(bin, "pw-link"), `#!/bin/bash
+printf '%s\\n' "pw-link $*" >>'${log}'
+node=$(cat '${nodeFile}' 2>/dev/null)
+[[ -n $node ]] || exit 0
+case $1 in
+  -o) echo "  123 $node:output_MONO" ;;
+  -l) echo "$node:output_MONO" ;;
+esac
+`, { mode: 0o755 })
+  return spy
+}
+
+test("inject: links an unlinked player into each recording app, sound kept out of argv", { skip: !hasFfprobe && "ffmpeg not installed" }, () => {
+  const { dir, lib } = fixture()
+  const file = join(lib, "Memes", "bruh.wav")
+  const spy = fakeGraph(dir)
+  const result = spawnSync(join(root, "bin/omahorn-inject"), ["play"], { env: spy.env, encoding: "utf8",
+    input: JSON.stringify({ file, volume: "0.5000", name: "Secret Bruh", exclude: [], offset: "0.250" }) })
+  assert.equal(result.status, 0, result.stderr)
+  const log = spy.log()
+  assert.match(log, /^pw-play --volume 0\.5000 --target 0 - stdin=\d+ props=.*media\.name = "Secret Bruh"/m)
+  assert.match(log, /^pw-link 123 61$/m)
+  const argv = log.split("\n").map(line => line.split(" props=")[0]).join("\n")
+  assert.ok(!argv.includes(file) && !argv.includes("Secret"), log)
+})
+
+test("inject: exits 3 when no app records a microphone", () => {
+  const { dir, lib } = fixture()
+  const spy = fakeGraph(dir, { recording: false })
+  const result = spawnSync(join(root, "bin/omahorn-inject"), ["play"], { env: spy.env, encoding: "utf8",
+    input: JSON.stringify({ file: join(lib, "Memes", "bruh.wav") }) })
+  assert.equal(result.status, 3)
+  assert.match(result.stderr, /no app is recording a microphone/)
+  assert.doesNotMatch(spy.log(), /^pw-link \d/m)
+})
+
+test("inject: stopping mid-sound takes effect at once", async () => {
+  const { dir, lib } = fixture()
+  const spy = fakeGraph(dir, { seconds: 10 })
+  const child = spawn(join(root, "bin/omahorn-inject"), ["play"], { env: spy.env, stdio: ["pipe", "ignore", "ignore"] })
+  child.stdin.end(JSON.stringify({ file: join(lib, "Memes", "bruh.wav") }))
+  const exited = new Promise(resolve => child.on("exit", code => resolve(code)))
+  for (let i = 0; i < 100 && !/^pw-link -l/m.test(spy.log()); i++) await new Promise(r => setTimeout(r, 20))
+  assert.match(spy.log(), /^pw-link -l/m, "reached the watch loop")
+  const sent = Date.now()
+  child.kill("SIGTERM")
+  assert.equal(await exited, 143)
+  assert.ok(Date.now() - sent < 250, `took ${Date.now() - sent} ms`)
 })
 
 test("binds: replaces whatever is at the path with a private file and loads it by path", () => {

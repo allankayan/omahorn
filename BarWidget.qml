@@ -43,7 +43,7 @@ BarWidget {
     Item {
       EqBars {
         anchors.centerIn: parent
-        running: root.playing
+        running: root.playing && !root.service.isPaused
         color: button.active && button.useActiveColor ? button.activeColor : button.foreground
         barWidth: Math.max(2, Math.round(parent.width / 7))
         gap: Math.max(1, Math.round(parent.width / 9))
@@ -62,7 +62,7 @@ BarWidget {
     tooltipText: {
       var s = root.service
       if (!s) return "Omahorn"
-      if (s.isPlaying) return "Playing " + s.playing.map(function(p) { return p.name }).join(", ") + " · right-click to stop"
+      if (s.isPlaying) return (s.isPaused ? "Paused " : "Playing ") + s.playing.map(function(p) { return p.name }).join(", ") + " · right-click to stop"
       if (!root.micOk) return "Omahorn: " + (s.audio.error || "virtual microphone unavailable")
       var listeners = s.listeners.map(function(l) { return l.label })
       var hotkey = s.config.hotkeys.toggle ? " · " + s.config.hotkeys.toggle.label : ""

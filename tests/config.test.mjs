@@ -24,6 +24,13 @@ test("normalize clamps numbers and rejects bad values", () => {
   assert.deepEqual(c.folders, [{ path: "/a", name: "", recursive: false }, { path: "/b", name: "", recursive: true }])
 })
 
+test("pause has no default hotkey but keeps one the user sets", () => {
+  assert.equal(Config.normalize({}).hotkeys.pause, null)
+  const c = Config.withHotkey(Config.normalize({}), "pause", { keys: "SUPER + CTRL + P", label: "Super+Ctrl+P" })
+  assert.deepEqual(c.hotkeys.pause, { keys: "SUPER + CTRL + P", label: "Super+Ctrl+P" })
+  assert.deepEqual(Config.usedKeys(c)["SUPER + CTRL + P"], { kind: "action", name: "pause" })
+})
+
 test("a cleared hotkey stays cleared; an invalid one is dropped", () => {
   const c = Config.normalize({ hotkeys: { toggle: null, stop: { keys: "rm -rf /" } } })
   assert.equal(c.hotkeys.toggle, null)

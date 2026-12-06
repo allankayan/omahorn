@@ -20,7 +20,9 @@ audio processing running in the background.
   board and one to stop everything.
 - **Folders are the library.** Point it at folders of audio files; subfolders
   become tabs. Coming from Soundux? Your tabs and favorites are imported on first run.
-- **Waveforms on every pad**, filling in as the sound plays.
+- **Waveforms on every pad**, filling in as the sound plays. Click or drag
+  along one to start the sound from that point, and pause and resume whatever
+  is playing.
 - Plays wav, flac, ogg, opus, mp3 and aiff directly; m4a, aac, webm, wma and
   friends are converted once with ffmpeg and cached.
 
@@ -33,7 +35,8 @@ Everything here ships with Omarchy 4; there is nothing to install.
   `pw-dump` and `pactl`
 - **Hyprland**, for the global hotkeys
 - `bash`, `jq`, `find` and the usual coreutils
-- `ffmpeg` and `ffprobe`, for sound lengths, waveforms and playing m4a, aac,
+- `ffmpeg` and `ffprobe`, for sound lengths, waveforms, starting a sound
+  partway (resuming, picking a point on the waveform) and playing m4a, aac,
   webm or wma. Without them sounds still play, just without those.
 
 ## Install
@@ -68,6 +71,7 @@ Type to search; the board narrows as you type, accents and case ignored.
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Favorite (favorites lead the list and get their own tab) |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Set a global hotkey for the sound |
 | <kbd>Ctrl</kbd>+<kbd>←</kbd>/<kbd>→</kbd> | Make this sound quieter / louder |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pause what is playing; again to resume |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Stop everything |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open the sound's folder |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Rescan the folders |
@@ -75,7 +79,10 @@ Type to search; the board narrows as you type, accents and case ignored.
 | <kbd>Esc</kbd> | Clear the search, then close |
 
 With the mouse: click a pad to play it, right-click to preview, middle-click (or
-the star) to favorite, click the hotkey chip to set one.
+the star) to favorite, click the hotkey chip to set one. Click or drag along a
+pad's waveform to play from that point instead, into the mic with the left
+button or just for you with the right; letting go off the waveform cancels.
+Point at a playing pad and its bars turn into a pause / resume button.
 
 The bar button opens the board, right-click stops all sounds, middle-click
 toggles hearing them yourself. While something plays, the icon turns into an
@@ -101,7 +108,8 @@ every Hyprland reload. Your own config files are never touched.
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>M</kbd> | Open / close the board |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Stop all sounds |
 
-Both can be changed or cleared in settings.
+Both can be changed or cleared in settings, where you can also give *Pause /
+resume sounds* a hotkey; it has none by default.
 
 ### From scripts
 
@@ -112,6 +120,7 @@ omarchy-shell omahorn play "airhorn"      # best match by name, or an exact path
 omarchy-shell omahorn preview "airhorn"   # only for you
 omarchy-shell omahorn random Memes        # a random sound, optionally from one tab
 omarchy-shell omahorn stop
+omarchy-shell omahorn pause               # pause, or resume once all is paused
 omarchy-shell omahorn toggle
 omarchy-shell omahorn status              # JSON: mic, who is listening, what plays
 ```

@@ -7,13 +7,14 @@
 # PipeWire mixes it with the microphone those apps already hear.
 #
 #   omahorn-inject list                 stdin: <exclude-json>
-#   omahorn-inject play                 stdin: {"file", "volume", "name", "exclude"}
+#   omahorn-inject play                 stdin: {"file", "volume", "name", "exclude", "offset"}
 #
 # `list` prints the apps recording a microphone right now:
 #   [{"node": 123, "app": "Zen", "binary": "zen-bin"}]
-# `exclude` is an array of app names or binaries to leave alone.
+# `exclude` is an array of app names or binaries to leave alone; `offset`
+# the second to start at.
 #
-# Input arrives on stdin, and pw-play gets the sound on stdin, its name in PIPEWIRE_PROPS.
+# Input arrives on stdin; bin/omahorn-play keeps the sound out of argv too.
 #
 # `play` exits 0 once the sound has finished, 3 when no app is recording a
 # microphone, 4 when every app it played into went away mid-sound.
@@ -113,8 +114,10 @@ cmd_play() {
   local props="{ application.name = \"Omahorn\" application.id = \"omahorn\" node.name = \"$node\" media.name = \"$name\" state.restore-props = false state.restore-target = false }"
 
   # Unlinked, the player waits at its first sample until it has somewhere
-  # to go, so nothing is lost while the links are made.
-  PIPEWIRE_PROPS="$props" pw-play --target 0 --volume "$volume" /dev/stdin <"$file" &
+  # to go, so nothing is lost while the links are made. omahorn-play execs
+  # pw-play, so $player is the stream itself.
+  PROPS="$props" jq -c '{ file, volume, offset, target: "0", props: env.PROPS }' <<<"$input" \
+    | "${BASH_SOURCE[0]%/*}/omahorn-play" &
   local player=$!
   trap 'kill "$player" 2>/dev/null; wait "$player" 2>/dev/null; exit 143' TERM INT HUP
 
@@ -153,7 +156,8 @@ cmd_play() {
   # more and it would wait forever; stop it instead.
   local orphaned=0
   while kill -0 "$player" 2>/dev/null; do
-    sleep 0.5
+    # Waited on, so a stop or pause runs the trap now, not after the sleep.
+    sleep 0.5 >/dev/null 2>&1 & wait $!
     if pw-link -l 2>/dev/null | grep -q "^$node:"; then
       orphaned=0
     elif ((++orphaned >= 3)); then

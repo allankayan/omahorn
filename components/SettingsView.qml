@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import qs.Commons
 import qs.Ui
+import "../lib/Config.js" as Config
 import "../lib/Glyphs.js" as Glyphs
 
 // The board's settings page: microphone routing, volumes, playback, hotkeys
@@ -76,8 +77,9 @@ Item {
       { type: "toggle", key: "overlap", label: "Overlap sounds", description: "Off: a new sound stops the one playing" },
       { type: "toggle", key: "closeOnPlay", label: "Close after Enter", description: "Shift+Enter always keeps the board open" },
       { type: "header", text: "HOTKEYS" },
-      { type: "hotkey", action: "toggle", label: "Open soundboard" },
-      { type: "hotkey", action: "stop", label: "Stop all sounds" },
+      { type: "hotkey", action: "toggle", label: Config.ACTION_LABELS.toggle },
+      { type: "hotkey", action: "stop", label: Config.ACTION_LABELS.stop },
+      { type: "hotkey", action: "pause", label: Config.ACTION_LABELS.pause },
       { type: "header", text: "FOLDERS" })
     for (var i = 0; i < folders.length; i++)
       list.push({ type: "folder", index: i, folder: folders[i] })

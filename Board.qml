@@ -273,6 +273,8 @@ Item {
       settingsView.reset()
     } else if (ctrl && key === Qt.Key_S) {
       if (service) service.stopAll()
+    } else if (ctrl && key === Qt.Key_P) {
+      if (service) service.togglePause("")
     } else if (ctrl && key === Qt.Key_F) {
       toggleFavorite(selectedSound)
     } else if (ctrl && key === Qt.Key_K) {
@@ -342,6 +344,8 @@ Item {
       settingsView.deleteCurrent()
     } else if (ctrl && key === Qt.Key_S) {
       if (service) service.stopAll()
+    } else if (ctrl && key === Qt.Key_P) {
+      if (service) service.togglePause("")
     } else if (event.text === "r" || event.text === "R") {
       if (!settingsView.textKey(event.text)) settingsView.toggleRecursive()
     } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && !ctrl) {
@@ -639,6 +643,12 @@ Item {
                     else if (button === Qt.MiddleButton) root.toggleFavorite(cell.modelData)
                     else root.playSound(cell.modelData, "stay")
                   }
+                  onSeekRequested: function(fraction, button) {
+                    root.cursorActive = true
+                    root.selectedIndex = cell.index
+                    if (root.service) root.service.play(cell.modelData.id, { preview: button === Qt.RightButton, offset: fraction * cell.modelData.duration })
+                  }
+                  onPauseClicked: if (tile.voice && root.service) root.service.togglePause(tile.voice.key)
                   onFavoriteClicked: root.toggleFavorite(cell.modelData)
                   onHotkeyClicked: root.captureForSound(cell.modelData)
                 }
@@ -748,7 +758,7 @@ Item {
 
               EqBars {
                 visible: root.newestVoice !== null && !(root.service && root.service.notice)
-                running: visible
+                running: visible && !root.newestVoice.paused
                 color: root.foreground
                 implicitHeight: Style.space(10)
                 anchors.verticalCenter: parent.verticalCenter
@@ -769,9 +779,9 @@ Item {
                   if (s && s.notice) return s.notice
                   var v = root.newestVoice
                   if (v) {
-                    var elapsed = Math.max(0, (root.now - v.startedAt) / 1000)
+                    var elapsed = v.paused ? v.position : Math.max(0, (root.now - v.startedAt) / 1000)
                     var extra = root.playing.length > 1 ? "  +" + (root.playing.length - 1) : ""
-                    return (v.preview ? "Preview · " : "") + v.name + "  " + Library.formatDuration(elapsed)
+                    return (v.paused ? "Paused · " : "") + (v.preview ? "Preview · " : "") + v.name + "  " + Library.formatDuration(elapsed)
                       + (v.duration ? " / " + Library.formatDuration(v.duration) : "") + extra
                   }
                   if (root.view === "settings") return "Changes save as you go"
@@ -789,8 +799,10 @@ Item {
 
               KeyHint { visible: root.view === "sounds"; keys: "Enter"; label: "play"; foreground: root.foreground; fontFamily: root.fontFamily }
               KeyHint { visible: root.view === "sounds"; keys: "Ctrl+Enter"; label: "preview"; foreground: root.foreground; fontFamily: root.fontFamily }
-              KeyHint { visible: root.view === "sounds"; keys: "Ctrl+F"; label: "favorite"; foreground: root.foreground; fontFamily: root.fontFamily }
-              KeyHint { visible: root.view === "sounds"; keys: "Ctrl+K"; label: "hotkey"; foreground: root.foreground; fontFamily: root.fontFamily }
+              // While a sound plays, pause and stop take these two places.
+              KeyHint { visible: root.view === "sounds" && root.playing.length === 0; keys: "Ctrl+F"; label: "favorite"; foreground: root.foreground; fontFamily: root.fontFamily }
+              KeyHint { visible: root.view === "sounds" && root.playing.length === 0; keys: "Ctrl+K"; label: "hotkey"; foreground: root.foreground; fontFamily: root.fontFamily }
+              KeyHint { visible: root.playing.length > 0; keys: "Ctrl+P"; label: root.service && root.service.isPaused ? "resume" : "pause"; foreground: root.foreground; fontFamily: root.fontFamily }
               KeyHint { visible: root.playing.length > 0; keys: "Ctrl+S"; label: "stop"; foreground: root.foreground; fontFamily: root.fontFamily }
               KeyHint { visible: root.view === "settings"; keys: "←→"; label: "adjust"; foreground: root.foreground; fontFamily: root.fontFamily }
               KeyHint { visible: root.view === "settings"; keys: "Esc"; label: "back"; foreground: root.foreground; fontFamily: root.fontFamily }

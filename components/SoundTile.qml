@@ -5,13 +5,14 @@ import "../lib/Library.js" as Library
 import "../lib/Glyphs.js" as Glyphs
 
 // One pad on the board: name, waveform, length, hotkey and favorite star.
-// While the sound plays, the waveform fills in as it goes.
+// While the sound plays, the waveform fills in as it goes; clicking or
+// dragging along it picks where the sound starts.
 BorderSurface {
   id: tile
 
   property var sound: null
   property bool hasCursor: false
-  // { startedAt, duration, preview } while the sound plays, else null.
+  // The service's voice while the sound plays or is paused, else null.
   property var voice: null
   // Loudness envelope (0-100 per slice), or empty while it is computed.
   property var peaks: []
@@ -22,11 +23,16 @@ BorderSurface {
   property string fontFamily: Style.font.menuFamily
 
   signal clicked(int button)
+  // fraction: 0-1 into the sound.
+  signal seekRequested(real fraction, int button)
+  signal pauseClicked()
   signal favoriteClicked()
   signal hotkeyClicked()
   signal pointerMoved(var mouse)
 
   readonly property bool playing: voice !== null
+  readonly property bool paused: !!(voice && voice.paused)
+  readonly property bool canSeek: !!(sound && sound.duration > 0)
   readonly property bool hot: hasCursor || hover.hovered
   readonly property color textColor: hasCursor ? selectedText : foreground
   readonly property bool hasHotkey: !!(sound && sound.hotkey)
@@ -53,9 +59,10 @@ BorderSurface {
       progress = 0
       return
     }
-    var elapsed = Math.max(0, (Date.now() - voice.startedAt) / 1000)
+    var elapsed = voice.paused ? voice.position : Math.max(0, (Date.now() - voice.startedAt) / 1000)
     var start = Math.min(1, elapsed / voice.duration)
     progress = start
+    if (voice.paused) return
     progressAnimation.from = start
     progressAnimation.to = 1
     progressAnimation.duration = Math.max(0, (voice.duration - elapsed) * 1000)
@@ -67,6 +74,35 @@ BorderSurface {
 
   HoverHandler {
     id: hover
+  }
+
+  Component {
+    id: eqBars
+
+    EqBars {
+      running: true
+      color: tile.textColor
+      implicitHeight: Style.space(9)
+    }
+  }
+
+  Component {
+    id: pauseButton
+
+    Text {
+      textFormat: Text.PlainText
+      text: tile.paused ? Glyphs.play : Glyphs.pause
+      color: tile.textColor
+      font.family: tile.fontFamily
+      font.pixelSize: Style.font.body
+
+      MouseArea {
+        anchors.fill: parent
+        anchors.margins: -Style.space(4)
+        cursorShape: Qt.PointingHandCursor
+        onClicked: tile.pauseClicked()
+      }
+    }
   }
 
   MouseArea {
@@ -130,11 +166,38 @@ BorderSurface {
       anchors.bottomMargin: Style.space(6)
       height: Style.space(16)
       values: tile.peaks
-      playing: tile.playing
-      progress: tile.progress
+      // While dragging, the bright part shows where the sound will start.
+      playing: tile.playing || scrub.pressed
+      progress: scrub.pressed ? scrub.fraction : tile.progress
       color: tile.textColor
       restOpacity: tile.playing ? 0.25 : 0.18
       playedOpacity: tile.voice && tile.voice.preview ? 0.5 : 0.9
+
+      MouseArea {
+        id: scrub
+        readonly property real fraction: Math.max(0, Math.min(1, mouseX / width))
+        enabled: tile.canSeek
+        anchors.fill: parent
+        anchors.topMargin: -Style.space(5)
+        anchors.bottomMargin: -Style.space(5)
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: Qt.PointingHandCursor
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPositionChanged: function(mouse) { tile.pointerMoved(mapToItem(tile, mouse.x, mouse.y)) }
+        // Letting go outside the waveform cancels.
+        onReleased: function(mouse) { if (containsMouse) tile.seekRequested(fraction, mouse.button) }
+      }
+
+      Rectangle {
+        visible: scrub.containsMouse
+        x: Math.round(scrub.fraction * (parent.width - width))
+        width: Math.max(1, Style.space(1))
+        height: parent.height + Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        color: tile.textColor
+        opacity: 0.7
+      }
     }
 
     Row {
@@ -143,16 +206,12 @@ BorderSurface {
       anchors.bottom: parent.bottom
       spacing: Style.space(6)
 
-      // Only playing pads pay for the animation.
+      // Only playing pads pay for the animation; hovered or paused, it is the pause button.
       Loader {
         active: tile.playing
         visible: active
         anchors.verticalCenter: parent.verticalCenter
-        sourceComponent: EqBars {
-          running: true
-          color: tile.textColor
-          implicitHeight: Style.space(9)
-        }
+        sourceComponent: tile.paused || tile.hot ? pauseButton : eqBars
       }
 
       Text {
